@@ -23,6 +23,12 @@ class CallScreen extends StatefulWidget {
 
 class _CallScreenState extends State<CallScreen> {
   late final CallState _call;
+  final ScrollController _scroll = ScrollController();
+
+  /// Auto-scroll is suppressed while the user is reading back through the call
+  /// so far — yanking them to the bottom on every ASR partial would make it
+  /// impossible to read anything but the newest line.
+  bool _stickToBottom = true;
 
   @override
   void initState() {
@@ -32,15 +38,42 @@ class _CallScreenState extends State<CallScreen> {
       api: appState.api,
       config: appState.settings.config,
     );
+    // The ListenableBuilder below already handles rebuilds; this listener exists
+    // only to follow the transcript as ASR and reply lines land.
+    _call.addListener(_onCallChanged);
+    _scroll.addListener(_onScroll);
     _call.dial();
   }
 
   @override
   void dispose() {
+    _call.removeListener(_onCallChanged);
+    _scroll.removeListener(_onScroll);
     // Disposing tears down the peer connection, the microphone and the event
     // stream. Nothing else in the app holds a reference to them.
     _call.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    // 80px of slack so a small drag doesn't disable follow-along.
+    _stickToBottom = position.pixels >= position.maxScrollExtent - 80;
+  }
+
+  void _onCallChanged() {
+    if (_stickToBottom) _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    // Post-frame: the new line isn't laid out yet when the notification fires,
+    // so maxScrollExtent is still the old value at this point.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
   }
 
   Future<void> _hangUp() async {
@@ -147,6 +180,7 @@ class _CallScreenState extends State<CallScreen> {
     }
 
     return ListView.builder(
+      controller: _scroll,
       padding: const EdgeInsets.symmetric(horizontal: 24),
       itemCount: _call.transcript.length,
       itemBuilder: (context, i) {

@@ -202,12 +202,23 @@ class CallState extends ChangeNotifier {
         throw StateError('The server did not return an SDP answer.');
       }
 
-      await pc.setRemoteDescription(
-        RTCSessionDescription(
-          answer['sdp'] as String?,
-          answer['type'] as String?,
-        ),
-      );
+      // Validate before handing this to the platform. flutter_webrtc's Android
+      // side calls `type.toUpperCase()` with no null check, so a missing field
+      // surfaces as "Unable to RTCPeerConnection::setRemoteDescription: Attempt
+      // to invoke virtual method ... toUpperCase ... on a null object
+      // reference" — which says nothing about the real problem. Fail here with
+      // the keys the server actually sent instead.
+      final sdp = answer['sdp'];
+      final type = answer['type'];
+      if (sdp is! String || sdp.isEmpty || type is! String || type.isEmpty) {
+        throw StateError(
+          'The server did not return a usable SDP answer '
+          '(fields: ${answer.keys.join(', ')}). The call session may have '
+          'expired — try dialling again.',
+        );
+      }
+
+      await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
 
       // 9. Event stream: status, transcript and reply text.
       final session =
