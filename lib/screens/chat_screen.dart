@@ -174,7 +174,13 @@ class _ChatScreenState extends State<ChatScreen> {
               if (_voice.phase == VoicePhase.recording)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                  child: RecordingIndicator(elapsed: _voice.elapsed),
+                  child: RecordingIndicator(
+                    elapsed: _voice.elapsed,
+                    // Words appear as the device recognises them, which also
+                    // tells the user at a glance whether on-device
+                    // transcription is working on this handset.
+                    partialTranscript: _voice.livePartial,
+                  ),
                 )
               else if (_voice.phase != VoicePhase.idle)
                 Padding(

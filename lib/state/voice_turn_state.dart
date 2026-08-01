@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../audio/device_speech.dart';
 import '../audio/pcm_player.dart';
 import '../audio/voice_recorder.dart';
 import '../data/api_client.dart';
@@ -36,7 +37,12 @@ class VoiceTurnState extends ChangeNotifier {
   final ApiClient _api;
 
   final VoiceRecorder _recorder = VoiceRecorder();
+  final DeviceSpeech _deviceSpeech = DeviceSpeech();
   PcmSink? _sink;
+
+  /// Live on-device transcript, shown while the user is still holding the mic.
+  /// The server's echoed transcript replaces it once the turn is sent.
+  String? livePartial;
 
   VoicePhase phase = VoicePhase.idle;
   String? error;
@@ -92,13 +98,25 @@ class VoiceTurnState extends ChangeNotifier {
     transcript = null;
     replyText = '';
     serverStatus = null;
+    livePartial = null;
 
+    // Record regardless. Even when on-device recognition works we keep the
+    // audio, because it is the only fallback if the recognizer returns nothing
+    // — and discovering that AFTER the user has spoken is too late to re-ask.
     final started = await _recorder.start();
     if (!started) {
       error = 'Microphone permission is required to talk to this bot.';
       _notify();
       return;
     }
+
+    // Best-effort, in parallel with recording. Failure here is silent: it just
+    // means this turn goes to the server's ASR instead.
+    _deviceSpeech.onPartial = (partial) {
+      livePartial = partial;
+      _notify();
+    };
+    await _deviceSpeech.start();
 
     phase = VoicePhase.recording;
     elapsed = Duration.zero;
@@ -114,8 +132,10 @@ class VoiceTurnState extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     await _recorder.cancel();
+    await _deviceSpeech.cancel();
     phase = VoicePhase.idle;
     elapsed = Duration.zero;
+    livePartial = null;
     _notify();
   }
 
@@ -126,9 +146,11 @@ class VoiceTurnState extends ChangeNotifier {
     _timer = null;
 
     final audio = await _recorder.stop();
+    final spoken = await _deviceSpeech.stop();
     elapsed = Duration.zero;
+    livePartial = null;
 
-    if (audio == null || audio.isEmpty) {
+    if ((audio == null || audio.isEmpty) && spoken == null) {
       // Tapped instead of held, or the mic produced nothing.
       phase = VoicePhase.idle;
       _notify();
@@ -138,7 +160,35 @@ class VoiceTurnState extends ChangeNotifier {
     phase = VoicePhase.uploading;
     _notify();
 
+    // Prefer the text path. This is the same preference the web UI applies
+    // (static/app.js:3908-3911) and it matters for more than latency: it means
+    // push-to-talk keeps working when the voice backend's own speech
+    // recognition is unavailable, which is a real and recurring failure mode
+    // for a hosted backend. The bot's voice still comes from that backend, so
+    // nothing about the reply changes.
     try {
+      if (spoken != null) {
+        transcript = spoken;
+        final session = await _api.openSse(
+          'POST',
+          Endpoints.voiceSay(_chat.bot.id),
+          // VoiceSayRequest is extra="forbid" (app.py:4255-4264) and takes
+          // text / voice / language. Voice and language are omitted so the
+          // server applies whatever the Bots page saved.
+          body: {'text': spoken},
+        );
+        phase = VoicePhase.thinking;
+        _notify();
+        _consume(session);
+        return;
+      }
+
+      if (audio == null || audio.isEmpty) {
+        phase = VoicePhase.idle;
+        _notify();
+        return;
+      }
+
       final session = await _api.openMultipartSse(
         Endpoints.voiceTurn(_chat.bot.id),
         audioBytes: audio,
@@ -198,7 +248,10 @@ class VoiceTurnState extends ChangeNotifier {
       case FrameKind.error:
         // Non-terminal by design — a TTS hiccup shouldn't discard a reply that
         // already arrived as text. An `{end}` still follows.
-        error = frame.text;
+        //
+        // Note this arrives on a 200 response: the SSE has already started, so
+        // an upstream 502 reaches us as frame text rather than an HTTP status.
+        error = describeVoiceError(frame.text);
         break;
 
       case FrameKind.end:
@@ -258,6 +311,8 @@ class VoiceTurnState extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     await _recorder.cancel();
+    await _deviceSpeech.cancel();
+    livePartial = null;
     await _closeSession();
     await _sink?.stop();
     phase = VoicePhase.idle;
@@ -290,6 +345,7 @@ class VoiceTurnState extends ChangeNotifier {
     _timer?.cancel();
     unawaited(_closeSession());
     unawaited(_recorder.dispose());
+    unawaited(_deviceSpeech.cancel());
     unawaited(_sink?.dispose());
     super.dispose();
   }

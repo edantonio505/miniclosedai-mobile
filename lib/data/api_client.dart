@@ -344,6 +344,67 @@ class ApiException implements Exception {
   String toString() => 'ApiException($statusCode): $message';
 }
 
+/// Makes an `{error}` frame from a voice or call stream readable.
+///
+/// These frames carry whatever the server caught while proxying the voice
+/// backend, which means raw `httpx` text — including, for an HTTP failure, a
+/// trailing "For more information check: https://developer.mozilla.org/..."
+/// line. Dumping that into a phone UI is useless: the user can't act on a
+/// status-code explainer, and the one fact that matters (which stage failed,
+/// and whether it's their side or the voice server's) is buried.
+///
+/// Stage prefixes come from app.py:4710-4795 — `ASR failed:`, `LLM setup:`,
+/// `voice choice:`, `LLM/TTS stream:`, `TTS:`.
+String describeVoiceError(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return 'The voice turn failed.';
+
+  // Drop the MDN pointer and collapse the remains onto one line.
+  var text = raw
+      .replaceAll(RegExp(r'\s*For more information check:\s*\S+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  final isBadGateway =
+      text.contains('502') || text.contains('all voice backends failed');
+  final isTimeout =
+      text.contains('timeout') || text.contains('ReadTimeout');
+
+  if (text.startsWith('ASR failed')) {
+    if (isBadGateway) {
+      return 'The voice server could not transcribe your audio — its speech '
+          'recognition is down (502). Text chat and the bot\'s voice still '
+          'work; this bot\'s voice backend needs fixing, or point it at a '
+          'different one.';
+    }
+    if (isTimeout) {
+      return 'Transcription timed out. The voice server may be loading its '
+          'speech model — try again in a moment.';
+    }
+    return 'Could not transcribe your audio. $text';
+  }
+
+  if (text.startsWith('TTS') || text.startsWith('LLM/TTS stream')) {
+    // Not fatal: the reply text arrived, only a sentence failed to synthesise.
+    return 'The reply came through, but part of it could not be spoken.';
+  }
+
+  if (text.startsWith('voice choice')) {
+    return 'This bot\'s voice is not available on its voice backend. Pick a '
+        'different voice for it in the MiniClosedAI web UI.';
+  }
+
+  if (text.startsWith('LLM setup')) {
+    return 'The bot\'s model could not start. $text';
+  }
+
+  if (isBadGateway) {
+    return 'The voice server rejected the request (502). It is reachable but '
+        'its backend is not answering.';
+  }
+
+  return text;
+}
+
 /// Turns a thrown object into something worth showing a user.
 ///
 /// The distinctions here are most of the value of the Settings screen: "no

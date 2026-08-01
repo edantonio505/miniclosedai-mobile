@@ -36,6 +36,22 @@ dependencies:
   # Dart works with — v7 exists but needs Dart >=3.12 (we have 3.8.1).
   record: ^6.0.0
 
+  # On-device speech recognition (Android SpeechRecognizer / iOS Speech).
+  #
+  # This is what lets push-to-talk skip the voice backend's Whisper entirely and
+  # POST plain text to /voice/say — exactly what the web UI does with Chrome's
+  # SpeechRecognition (static/app.js:3908-3911). It keeps voice working when the
+  # server's ASR is down (as app.interdataresearch.ai's currently is) and saves
+  # an audio round trip when it isn't.
+  #
+  # VERSION RISK: 7.x may want a newer Dart than 3.8.1. If `flutter pub get`
+  # rejects it, drop to `^6.6.2` — the three calls this app makes
+  # (initialize / listen / stop) are identical across both majors. If neither
+  # resolves, delete this dep and set kUseDeviceAsr = false in
+  # lib/audio/device_speech.dart; the app falls back to /voice/turn, which is
+  # exactly today's behaviour.
+  speech_to_text: ^7.0.0
+
   # Gapless raw-PCM playback for TTS audio chunks. FLAGGED RISK: small package,
   # API churns between majors. Quarantined behind PcmSink in
   # lib/audio/pcm_player.dart — if it won't build, delete this dep and set

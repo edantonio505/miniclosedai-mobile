@@ -62,6 +62,18 @@ Inside `<manifest>`, above `<application>`:
 <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
 ```
 
+**On-device speech recognition** also needs this, as a direct child of `<manifest>` (a sibling of
+`<application>`, *not* inside it). Android 11+ hides the speech service from apps that don't declare
+it, and `speech_to_text` then reports "not available" with no error:
+
+```xml
+<queries>
+  <intent>
+    <action android:name="android.speech.RecognitionService" />
+  </intent>
+</queries>
+```
+
 > **`INTERNET` is the one that will waste your time.** Flutter's template declares it only in
 > `android/app/src/debug/AndroidManifest.xml` and `.../profile/`. Debug builds work fine; the
 > **release APK** then fails every single request with a bare `SocketException` that looks exactly
@@ -91,7 +103,12 @@ Set the Java/Kotlin JVM target to 17. A wrong `minSdk` is a hard build failure, 
 ```xml
 <key>NSMicrophoneUsageDescription</key>
 <string>MiniClosedAI needs the microphone to talk to your bots.</string>
+<key>NSSpeechRecognitionUsageDescription</key>
+<string>MiniClosedAI transcribes your speech on this device so it can talk to your bots.</string>
 ```
+
+`NSSpeechRecognitionUsageDescription` is required for on-device transcription. Without it iOS
+terminates the app on the first push-to-talk rather than merely denying the permission.
 
 Optionally, if calls should survive backgrounding:
 

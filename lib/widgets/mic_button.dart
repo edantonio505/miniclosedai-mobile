@@ -97,10 +97,14 @@ class RecordingIndicator extends StatelessWidget {
     super.key,
     required this.elapsed,
     this.willCancel = false,
+    this.partialTranscript,
   });
 
   final Duration elapsed;
   final bool willCancel;
+
+  /// Live on-device transcription, when the handset supports it.
+  final String? partialTranscript;
 
   String get _formatted {
     final minutes = elapsed.inMinutes.toString().padLeft(2, '0');
@@ -111,18 +115,38 @@ class RecordingIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
+    final partial = partialTranscript?.trim() ?? '';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.circle, size: 12, color: theme.colorScheme.error),
-        const SizedBox(width: 10),
-        Text(_formatted, style: theme.textTheme.bodyMedium),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Text(
-            willCancel ? 'Release to cancel' : 'Slide left to cancel',
-            style: theme.textTheme.bodySmall,
-          ),
+        Row(
+          children: [
+            Icon(Icons.circle, size: 12, color: theme.colorScheme.error),
+            const SizedBox(width: 10),
+            Text(_formatted, style: theme.textTheme.bodyMedium),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Text(
+                willCancel ? 'Release to cancel' : 'Slide left to cancel',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ],
         ),
+        if (partial.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            partial,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontStyle: FontStyle.italic,
+              color: theme.colorScheme.onSurface.withOpacity(0.75),
+            ),
+          ),
+        ],
       ],
     );
   }
