@@ -182,10 +182,38 @@ class _ChatScreenState extends State<ChatScreen> {
                     partialTranscript: _voice.livePartial,
                   ),
                 )
-              else if (_voice.phase != VoicePhase.idle)
+              // `isSpeaking` is checked as well as the phase because the reply
+              // keeps playing after `{end}` returns the phase to idle — that
+              // tail is exactly when a reply "goes on too long".
+              else if (_voice.phase != VoicePhase.idle || _voice.isSpeaking)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: StatusPill(label: _voice.statusText),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      StatusPill(
+                        label: _voice.phase == VoicePhase.idle
+                            ? 'Speaking…'
+                            : _voice.statusText,
+                      ),
+                      if (_voice.isSpeaking) ...[
+                        const SizedBox(width: 8),
+                        // Silences the speaker only. The reply is already
+                        // persisted server-side, so nothing is lost.
+                        IconButton(
+                          onPressed: _voice.stopPlayback,
+                          icon: const Icon(Icons.stop_circle_outlined),
+                          iconSize: 22,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints:
+                              const BoxConstraints(minWidth: 34, minHeight: 34),
+                          tooltip: 'Stop speaking',
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               if (_voice.error != null)
                 ComposerBanner(

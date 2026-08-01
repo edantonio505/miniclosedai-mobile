@@ -70,7 +70,27 @@ class VoiceTurnState extends ChangeNotifier {
 
   bool _disposed = false;
 
+  /// Polls the sink while a reply is still audible.
+  ///
+  /// Needed because playback OUTLIVES the phase: the server emits `{end}` once
+  /// it has sent the last audio chunk, but the sink is still draining several
+  /// seconds of buffered speech at that point. Nothing else would notify the UI
+  /// when that finally stops.
+  Timer? _playbackWatch;
+
+  /// Set when the user silences a reply, cleared when the next turn starts.
+  ///
+  /// Stopping the sink alone is not enough: audio frames keep arriving on the
+  /// SSE stream afterwards and [_playAudio] would re-`setup` the sink on the
+  /// very next one, so the reply would simply resume a moment later.
+  bool _playbackSilenced = false;
+
   bool get isBusy => phase != VoicePhase.idle;
+
+  /// True while the bot's reply is still coming out of the speaker — including
+  /// after the turn itself has finished. This is what a "stop talking" control
+  /// keys off, not [isBusy].
+  bool get isSpeaking => _sink?.isPlaying ?? false;
 
   String get statusText {
     // While the server is narrating, use its words rather than our guess.
@@ -103,6 +123,8 @@ class VoiceTurnState extends ChangeNotifier {
     replyText = '';
     serverStatus = null;
     livePartial = null;
+    // Silencing applies to one reply, not to the session.
+    _playbackSilenced = false;
 
     // These two CANNOT run at once. Android grants the microphone to a single
     // capture client: `record` opens `rec-main-mic` and SpeechRecognizer is then
@@ -281,6 +303,9 @@ class VoiceTurnState extends ChangeNotifier {
   }
 
   Future<void> _playAudio(StreamFrame frame) async {
+    // The user silenced this reply; drop the remaining chunks on the floor
+    // rather than letting them restart the sink.
+    if (_playbackSilenced) return;
     final payload = frame.text;
     if (payload == null || payload.isEmpty) return;
 
@@ -309,6 +334,36 @@ class VoiceTurnState extends ChangeNotifier {
     // The server persisted both sides of the turn before emitting `end`
     // (app.py:4788-4795), so its copy is authoritative.
     unawaited(_chat.refetch());
+    // Audio keeps playing past this point; follow it so the stop control
+    // disappears exactly when the speaker goes quiet.
+    _watchPlayback();
+  }
+
+  void _watchPlayback() {
+    _playbackWatch?.cancel();
+    _playbackWatch = null;
+    if (!isSpeaking) return;
+    _notify();
+    _playbackWatch = Timer.periodic(const Duration(milliseconds: 400), (timer) {
+      if (_disposed || !isSpeaking) {
+        timer.cancel();
+        _playbackWatch = null;
+        _notify();
+      }
+    });
+  }
+
+  /// Silences the reply without touching the conversation.
+  ///
+  /// Deliberately narrower than [stopEverything]: the turn is already persisted
+  /// server-side by the time audio plays, so this only cuts the speaker. The
+  /// text of the reply stays on screen.
+  Future<void> stopPlayback() async {
+    _playbackSilenced = true;
+    _playbackWatch?.cancel();
+    _playbackWatch = null;
+    await _sink?.stop();
+    _notify();
   }
 
   void _fail(String message) {
@@ -324,6 +379,8 @@ class VoiceTurnState extends ChangeNotifier {
   Future<void> stopEverything() async {
     _timer?.cancel();
     _timer = null;
+    _playbackWatch?.cancel();
+    _playbackWatch = null;
     await _recorder.cancel();
     await _deviceSpeech.cancel();
     livePartial = null;
@@ -357,6 +414,7 @@ class VoiceTurnState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _playbackWatch?.cancel();
     unawaited(_closeSession());
     unawaited(_recorder.dispose());
     unawaited(_deviceSpeech.cancel());
