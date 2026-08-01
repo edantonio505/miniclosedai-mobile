@@ -93,6 +93,15 @@ class StreamingPcmSink implements PcmSink {
         // buffer state and we can tell when playback has drained.
         _queuedFrames = remaining;
         if (_finished && remaining <= 0) {
+          // `release()` tears down the NATIVE player, so the Dart-side flags
+          // must be reset in lockstep. Without this, `_started` stays true,
+          // the next turn's `start()` takes its early-return, `setup()` is
+          // never called again, and every subsequent `feed()` pushes samples
+          // into a released player: the first reply of a session is audible
+          // and every one after it is silent.
+          _started = false;
+          _sampleRate = null;
+          _finished = false;
           FlutterPcmSound.release().catchError((_) {});
         }
       });
