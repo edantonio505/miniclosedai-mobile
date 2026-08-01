@@ -59,9 +59,20 @@ class HttpCore {
 
   static final HttpClient raw = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
-    // Comfortably longer than the gap between SSE frames. A bot that thinks for
-    // a while between tokens must not have its socket reaped mid-reply.
-    ..idleTimeout = const Duration(seconds: 90)
+    // MUST stay below the server's keep-alive timeout. `idleTimeout` governs
+    // how long an *idle pooled* connection is kept for reuse — it has nothing
+    // to do with the gap between SSE frames, which is what an earlier 90s value
+    // here was trying (and failing) to protect. An active response is never
+    // reaped by this.
+    //
+    // uvicorn closes idle keep-alive connections after 5s
+    // (`--timeout-keep-alive`, default 5). At 90s, dart:io kept sockets the
+    // server had already dropped, reused one on the next request, and got EOF:
+    //   HttpException: Connection closed before full header was received
+    // which `describeNetworkError` renders as the misleading "make sure the
+    // scheme matches". Symptom was a chat turn failing whenever the user paused
+    // more than ~5s between messages.
+    ..idleTimeout = const Duration(seconds: 3)
     ..userAgent = 'miniclosedai-mobile/0.1'
     ..badCertificateCallback = _allowBadCertificate;
 

@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 /// Data models mirroring the MiniClosedAI server's JSON shapes.
 ///
 /// Source of truth: /home/edgar/Desktop/miniclosedai/app.py
@@ -14,6 +11,9 @@ import 'dart:typed_data';
 /// The server's own list endpoint selects an explicit column set while the
 /// detail endpoint does `SELECT *`, so the two responses genuinely differ.
 library;
+
+import 'dart:convert';
+import 'dart:typed_data';
 
 // ---------------------------------------------------------------------------
 // Timestamps

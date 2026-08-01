@@ -78,6 +78,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final draft = _draft();
     final previous = appState.settings.config;
     await appState.settings.save(draft);
+    // The save is async, so this screen can be gone by now — popping Settings
+    // while it runs disposes the controllers, and _applyToFields would then
+    // throw "A TextEditingController was used after being disposed". Callers
+    // check `mounted` after _save() returns, which is too late to help here.
+    if (!mounted) return draft;
     _applyToFields(draft);
     // Pointing at a different server invalidates the cached bot list; leaving
     // the old server's bots on screen would be actively misleading.

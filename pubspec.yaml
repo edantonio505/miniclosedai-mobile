@@ -27,8 +27,14 @@ dependencies:
   # `record` needs an explicit output path on Android/iOS.
   path_provider: ^2.1.4
 
-  # Push-to-talk capture. v5 API: AudioRecorder() + RecordConfig.
-  record: ^5.1.2
+  # Push-to-talk capture. AudioRecorder() + RecordConfig — the API this app uses
+  # is unchanged from v5, but v5 must NOT be used: it resolves record_linux
+  # 0.7.2, whose declared `record_platform_interface: ^1.0.2` is a lie (it never
+  # implements the newer `startStream` / named-arg `hasPermission`). That breaks
+  # the ANDROID build too, because the kernel snapshot compiles every platform
+  # impl in the family, Linux included. v6 is the first coherent set that this
+  # Dart works with — v7 exists but needs Dart >=3.12 (we have 3.8.1).
+  record: ^6.0.0
 
   # Gapless raw-PCM playback for TTS audio chunks. FLAGGED RISK: small package,
   # API churns between majors. Quarantined behind PcmSink in
