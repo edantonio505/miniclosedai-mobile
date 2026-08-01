@@ -52,9 +52,3 @@ Install the app, open **Settings**, and enter your MiniClosedAI host and port (d
   If your server has auth enabled, paste the token from Settings → Security so you stay clean.
 - **Test connection** tells you specifically what's wrong: unreachable host, TLS rejected, wrong
   scheme for the port, or reachable-but-not-MiniClosedAI.
-
-## Architecture
-
-See [CLAUDE.md](./CLAUDE.md) for the server API contract and the reasoning behind the client design
-— the transport choice, the SSE parser, how streaming state is managed, and the edge cases
-(409 conflicts, in-flight replies, raw PCM audio) that drive most of the non-obvious code.
