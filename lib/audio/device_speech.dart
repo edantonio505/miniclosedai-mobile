@@ -9,6 +9,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+// `speech_to_text.dart` imports SpeechRecognitionResult but does not re-export
+// it, so the onResult callback's parameter type needs its own import.
+import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 /// Set false to disable on-device transcription entirely and always send audio

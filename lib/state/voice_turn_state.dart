@@ -38,6 +38,10 @@ class VoiceTurnState extends ChangeNotifier {
 
   final VoiceRecorder _recorder = VoiceRecorder();
   final DeviceSpeech _deviceSpeech = DeviceSpeech();
+
+  /// Which capture path this turn took. The microphone only supports one, so
+  /// this decides which of the two to stop and which endpoint to send to.
+  bool _usingDeviceAsr = false;
   PcmSink? _sink;
 
   /// Live on-device transcript, shown while the user is still holding the mic.
@@ -100,23 +104,27 @@ class VoiceTurnState extends ChangeNotifier {
     serverStatus = null;
     livePartial = null;
 
-    // Record regardless. Even when on-device recognition works we keep the
-    // audio, because it is the only fallback if the recognizer returns nothing
-    // — and discovering that AFTER the user has spoken is too late to re-ask.
-    final started = await _recorder.start();
-    if (!started) {
-      error = 'Microphone permission is required to talk to this bot.';
-      _notify();
-      return;
-    }
-
-    // Best-effort, in parallel with recording. Failure here is silent: it just
-    // means this turn goes to the server's ASR instead.
+    // These two CANNOT run at once. Android grants the microphone to a single
+    // capture client: `record` opens `rec-main-mic` and SpeechRecognizer is then
+    // starved, finishes with NO_SPEECH_DETECTED, and every turn silently falls
+    // back to the server's ASR — which is the whole thing on-device recognition
+    // exists to avoid. So it's one or the other, recognizer first.
     _deviceSpeech.onPartial = (partial) {
       livePartial = partial;
       _notify();
     };
-    await _deviceSpeech.start();
+    _usingDeviceAsr = await _deviceSpeech.start();
+
+    if (!_usingDeviceAsr) {
+      // No recognizer on this device (or it refused to start): capture audio
+      // and let the server transcribe, exactly as before.
+      final started = await _recorder.start();
+      if (!started) {
+        error = 'Microphone permission is required to talk to this bot.';
+        _notify();
+        return;
+      }
+    }
 
     phase = VoicePhase.recording;
     elapsed = Duration.zero;
@@ -145,13 +153,19 @@ class VoiceTurnState extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
 
-    final audio = await _recorder.stop();
-    final spoken = await _deviceSpeech.stop();
+    // Only one of these was ever started — see startRecording.
+    final audio = _usingDeviceAsr ? null : await _recorder.stop();
+    final spoken = _usingDeviceAsr ? await _deviceSpeech.stop() : null;
     elapsed = Duration.zero;
     livePartial = null;
 
     if ((audio == null || audio.isEmpty) && spoken == null) {
-      // Tapped instead of held, or the mic produced nothing.
+      // Tapped instead of held, or nothing was heard. With on-device ASR there
+      // is deliberately no recorded audio to fall back on, so say so rather
+      // than ending the turn silently — the user needs to know to speak again.
+      if (_usingDeviceAsr) {
+        error = "Didn't catch that — hold the button and speak again.";
+      }
       phase = VoicePhase.idle;
       _notify();
       return;
