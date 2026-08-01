@@ -1,0 +1,54 @@
+name: miniclosedai_mobile
+description: "MiniClosedAI — talk to your bots from your phone"
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # Used for ONE thing: MultipartRequest body encoding on /voice/turn.
+  # Every other request (JSON and SSE alike) goes through dart:io HttpClient —
+  # see lib/data/http_core.dart for why.
+  http: ^1.2.2
+
+  # MediaType for the multipart audio part. It arrives transitively with http,
+  # but the part's content type is forwarded straight to the ASR backend, so
+  # this is depended on explicitly rather than left to resolution luck.
+  http_parser: ^4.0.2
+
+  # Server address + token persistence.
+  shared_preferences: ^2.3.2
+
+  # `record` needs an explicit output path on Android/iOS.
+  path_provider: ^2.1.4
+
+  # Push-to-talk capture. v5 API: AudioRecorder() + RecordConfig.
+  record: ^5.1.2
+
+  # Gapless raw-PCM playback for TTS audio chunks. FLAGGED RISK: small package,
+  # API churns between majors. Quarantined behind PcmSink in
+  # lib/audio/pcm_player.dart — if it won't build, delete this dep and set
+  # kUseStreamingPcm = false to fall back to WavBufferedSink.
+  flutter_pcm_sound: ^3.1.6
+
+  # Live call mode. No alternative exists.
+  # Forces minSdk >= 23 (we use 24) and iOS >= 12 — see PLATFORM_SETUP.md.
+  flutter_webrtc: ^0.12.0
+
+  # Mic permission UX with an "open app settings" path when permanently denied.
+  # Droppable if it causes resolution grief — record.hasPermission() and
+  # getUserMedia both prompt on their own.
+  permission_handler: ^11.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true

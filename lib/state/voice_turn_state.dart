@@ -1,0 +1,296 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../audio/pcm_player.dart';
+import '../audio/voice_recorder.dart';
+import '../data/api_client.dart';
+import '../data/endpoints.dart';
+import '../models/stream_frame.dart' show FrameKind, StreamFrame, statusLabel;
+import 'chat_state.dart';
+
+enum VoicePhase {
+  idle,
+  recording,
+  uploading,
+  transcribing,
+  thinking,
+  speaking,
+}
+
+/// One push-to-talk exchange: record, upload, and play the reply.
+///
+/// Split out of [ChatState] purely for size — it writes its results into the
+/// same conversation, and both are created and disposed by ChatScreen.
+///
+/// The server does all the work in a single request: `/voice/turn` takes the
+/// audio, runs ASR, runs the bot, runs TTS, persists the turn, and narrates the
+/// whole thing back over one SSE stream (app.py:4684-4795). So there is no
+/// orchestration here — just decode the frames and put them somewhere.
+class VoiceTurnState extends ChangeNotifier {
+  VoiceTurnState({required ChatState chat, required ApiClient api})
+      : _chat = chat,
+        _api = api;
+
+  final ChatState _chat;
+  final ApiClient _api;
+
+  final VoiceRecorder _recorder = VoiceRecorder();
+  PcmSink? _sink;
+
+  VoicePhase phase = VoicePhase.idle;
+  String? error;
+
+  /// The ASR result, shown as soon as the server reports it.
+  String? transcript;
+
+  /// The reply text as it streams, mirrored into the chat transcript.
+  String replyText = '';
+
+  /// The server's own phase word, when it sent one. Preferred over our local
+  /// [phase] for display because it distinguishes states we don't model —
+  /// "searching knowledge" versus plain "thinking", for instance.
+  String? serverStatus;
+
+  Duration elapsed = Duration.zero;
+  Timer? _timer;
+
+  SseSession? _session;
+  StreamSubscription<Map<String, dynamic>>? _subscription;
+
+  bool _disposed = false;
+
+  bool get isBusy => phase != VoicePhase.idle;
+
+  String get statusText {
+    // While the server is narrating, use its words rather than our guess.
+    if (phase == VoicePhase.thinking && serverStatus != null) {
+      final label = statusLabel(serverStatus);
+      if (label.isNotEmpty) return label;
+    }
+    switch (phase) {
+      case VoicePhase.idle:
+        return '';
+      case VoicePhase.recording:
+        return 'Recording…';
+      case VoicePhase.uploading:
+        return 'Sending…';
+      case VoicePhase.transcribing:
+        return 'Transcribing…';
+      case VoicePhase.thinking:
+        return 'Thinking…';
+      case VoicePhase.speaking:
+        return 'Speaking…';
+    }
+  }
+
+  // --- recording ------------------------------------------------------------
+
+  Future<void> startRecording() async {
+    if (isBusy || _chat.busy) return;
+    error = null;
+    transcript = null;
+    replyText = '';
+    serverStatus = null;
+
+    final started = await _recorder.start();
+    if (!started) {
+      error = 'Microphone permission is required to talk to this bot.';
+      _notify();
+      return;
+    }
+
+    phase = VoicePhase.recording;
+    elapsed = Duration.zero;
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      elapsed += const Duration(seconds: 1);
+      _notify();
+    });
+    _notify();
+  }
+
+  Future<void> cancelRecording() async {
+    _timer?.cancel();
+    _timer = null;
+    await _recorder.cancel();
+    phase = VoicePhase.idle;
+    elapsed = Duration.zero;
+    _notify();
+  }
+
+  /// Ends the recording and sends it.
+  Future<void> stopAndSend() async {
+    if (phase != VoicePhase.recording) return;
+    _timer?.cancel();
+    _timer = null;
+
+    final audio = await _recorder.stop();
+    elapsed = Duration.zero;
+
+    if (audio == null || audio.isEmpty) {
+      // Tapped instead of held, or the mic produced nothing.
+      phase = VoicePhase.idle;
+      _notify();
+      return;
+    }
+
+    phase = VoicePhase.uploading;
+    _notify();
+
+    try {
+      final session = await _api.openMultipartSse(
+        Endpoints.voiceTurn(_chat.bot.id),
+        audioBytes: audio,
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        // Language is omitted so the server resolves the bot's own setting
+        // (app.py:4687) rather than us guessing.
+      );
+      phase = VoicePhase.transcribing;
+      _notify();
+      _consume(session);
+    } catch (e) {
+      _fail(describeNetworkError(e));
+    }
+  }
+
+  // --- streaming ------------------------------------------------------------
+
+  void _consume(SseSession session) {
+    _session = session;
+    _subscription = session.events.listen(
+      _onFrame,
+      onError: (Object e) => _fail(describeNetworkError(e)),
+      onDone: _finish,
+      cancelOnError: false,
+    );
+  }
+
+  Future<void> _onFrame(Map<String, dynamic> json) async {
+    final frame = StreamFrame.parse(json);
+    switch (frame.kind) {
+      case FrameKind.transcript:
+        // Authoritative — replaces anything shown optimistically. An empty
+        // transcript means the server heard nothing (app.py:4721) and an
+        // `{end}` follows immediately.
+        transcript = frame.text;
+        phase = VoicePhase.thinking;
+        break;
+
+      case FrameKind.status:
+        // Only `searching_knowledge` and `thinking` appear on this stream
+        // (app.py:4746, 4751). Both mean "working on it" as far as our own
+        // phase machine cares; the distinction is kept for the label.
+        serverStatus = frame.text;
+        phase = VoicePhase.thinking;
+        break;
+
+      case FrameKind.chunk:
+        replyText += frame.text ?? '';
+        break;
+
+      case FrameKind.audio:
+        phase = VoicePhase.speaking;
+        await _playAudio(frame);
+        break;
+
+      case FrameKind.error:
+        // Non-terminal by design — a TTS hiccup shouldn't discard a reply that
+        // already arrived as text. An `{end}` still follows.
+        error = frame.text;
+        break;
+
+      case FrameKind.end:
+        _finish();
+        return;
+
+      case FrameKind.thinking:
+      case FrameKind.thinkingTruncated:
+      case FrameKind.unknown:
+        break;
+    }
+    _notify();
+  }
+
+  Future<void> _playAudio(StreamFrame frame) async {
+    final payload = frame.text;
+    if (payload == null || payload.isEmpty) return;
+
+    final samples = decodeAudioFrame(payload);
+    if (samples == null) return;
+
+    // The rate is per-frame; the browser defaults to 22050 when it's absent
+    // (static/app.js:3673-3705).
+    final sampleRate = frame.intValue ?? 22050;
+
+    _sink ??= PcmSink.create();
+    await _sink!.start(sampleRate);
+    await _sink!.feed(samples);
+  }
+
+  void _finish() {
+    if (_disposed) return;
+    phase = VoicePhase.idle;
+    transcript = null;
+    replyText = '';
+    serverStatus = null;
+    _notify();
+
+    unawaited(_sink?.finish());
+    unawaited(_closeSession());
+    // The server persisted both sides of the turn before emitting `end`
+    // (app.py:4788-4795), so its copy is authoritative.
+    unawaited(_chat.refetch());
+  }
+
+  void _fail(String message) {
+    if (_disposed) return;
+    phase = VoicePhase.idle;
+    error = message;
+    elapsed = Duration.zero;
+    _notify();
+    unawaited(_closeSession());
+  }
+
+  /// Aborts a turn in progress: stops the upload stream and silences playback.
+  Future<void> stopEverything() async {
+    _timer?.cancel();
+    _timer = null;
+    await _recorder.cancel();
+    await _closeSession();
+    await _sink?.stop();
+    phase = VoicePhase.idle;
+    elapsed = Duration.zero;
+    _notify();
+  }
+
+  Future<void> _closeSession() async {
+    final subscription = _subscription;
+    final session = _session;
+    _subscription = null;
+    _session = null;
+    await subscription?.cancel();
+    await session?.close();
+  }
+
+  void clearError() {
+    error = null;
+    _notify();
+  }
+
+  void _notify() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    unawaited(_closeSession());
+    unawaited(_recorder.dispose());
+    unawaited(_sink?.dispose());
+    super.dispose();
+  }
+}

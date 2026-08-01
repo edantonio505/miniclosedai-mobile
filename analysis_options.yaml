@@ -1,0 +1,12 @@
+include: package:flutter_lints/flutter.yaml
+
+# Deliberately close to stock. This source was written without a compiler, so
+# the first `flutter analyze` will already surface a batch of real errors —
+# piling extra style rules on top would bury them in noise. Tighten this once
+# the project builds clean.
+analyzer:
+  errors:
+    # Every async gap before a context use in this app is guarded by
+    # `if (!mounted) return;`, but the analyzer can't always see that through a
+    # helper method. Warn rather than error so it doesn't block a first build.
+    use_build_context_synchronously: warning
