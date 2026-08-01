@@ -126,6 +126,10 @@ class _CallScreenState extends State<CallScreen> {
                       child: _Notice(
                         message: _call.failureHint!,
                         color: theme.colorScheme.error,
+                        // The raw ICE/peer-connection states. A failed call is
+                        // otherwise unreportable — this is the difference
+                        // between "it didn't work" and a fixable diagnosis.
+                        detail: _call.diagnostics,
                       ),
                     ),
                   if (_call.error != null)
@@ -239,13 +243,15 @@ class _CallScreenState extends State<CallScreen> {
 }
 
 class _Notice extends StatelessWidget {
-  const _Notice({required this.message, required this.color});
+  const _Notice({required this.message, required this.color, this.detail});
 
   final String message;
   final Color color;
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -253,10 +259,25 @@ class _Notice extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: color.withOpacity(0.35)),
       ),
-      child: Text(
-        message,
-        style: Theme.of(context).textTheme.bodySmall,
-        textAlign: TextAlign.center,
+      child: Column(
+        children: [
+          Text(
+            message,
+            style: theme.textTheme.bodySmall,
+            textAlign: TextAlign.center,
+          ),
+          if (detail != null && detail!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(
+              detail!,
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontFamily: 'monospace',
+                color: theme.colorScheme.onSurface.withOpacity(0.7),
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ],
       ),
     );
   }

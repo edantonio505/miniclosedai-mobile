@@ -18,6 +18,9 @@ class SettingsState extends ChangeNotifier {
   static const _kToken = 'server_token';
   static const _kAllowBadCert = 'server_allow_bad_cert';
   static const _kStun = 'server_stun_url';
+  static const _kTurnUrl = 'server_turn_url';
+  static const _kTurnUser = 'server_turn_username';
+  static const _kTurnCred = 'server_turn_credential';
 
   ServerConfig _config = const ServerConfig();
   ServerConfig get config => _config;
@@ -48,6 +51,9 @@ class SettingsState extends ChangeNotifier {
               ? null
               : prefs.getString(_kStun))
           : ServerConfig.defaultStunUrl,
+      turnUrl: prefs.getString(_kTurnUrl),
+      turnUsername: prefs.getString(_kTurnUser),
+      turnCredential: prefs.getString(_kTurnCred),
     );
     _loaded = true;
     notifyListeners();
@@ -68,6 +74,18 @@ class SettingsState extends ChangeNotifier {
       await prefs.setString(_kToken, next.token!);
     }
     await prefs.setString(_kStun, next.stunUrl ?? '');
+
+    for (final entry in {
+      _kTurnUrl: next.turnUrl,
+      _kTurnUser: next.turnUsername,
+      _kTurnCred: next.turnCredential,
+    }.entries) {
+      if (entry.value == null || entry.value!.isEmpty) {
+        await prefs.remove(entry.key);
+      } else {
+        await prefs.setString(entry.key, entry.value!);
+      }
+    }
   }
 
   Future<void> setAllowBadCert(bool value) =>

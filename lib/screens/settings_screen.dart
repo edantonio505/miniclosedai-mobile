@@ -26,6 +26,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _port;
   late final TextEditingController _token;
   late final TextEditingController _stun;
+  late final TextEditingController _turnUrl;
+  late final TextEditingController _turnUser;
+  late final TextEditingController _turnCred;
 
   late String _scheme;
   late bool _allowBadCert;
@@ -39,6 +42,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _port = TextEditingController(text: c.port.toString());
     _token = TextEditingController(text: c.token ?? '');
     _stun = TextEditingController(text: c.stunUrl ?? '');
+    _turnUrl = TextEditingController(text: c.turnUrl ?? '');
+    _turnUser = TextEditingController(text: c.turnUsername ?? '');
+    _turnCred = TextEditingController(text: c.turnCredential ?? '');
     _scheme = c.scheme;
     _allowBadCert = c.allowBadCert;
   }
@@ -49,6 +55,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _port.dispose();
     _token.dispose();
     _stun.dispose();
+    _turnUrl.dispose();
+    _turnUser.dispose();
+    _turnCred.dispose();
     super.dispose();
   }
 
@@ -62,6 +71,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       rawPort: _port.text,
       rawToken: _token.text,
       rawStun: _stun.text,
+      rawTurnUrl: _turnUrl.text,
+      rawTurnUsername: _turnUser.text,
+      rawTurnCredential: _turnCred.text,
     );
   }
 
@@ -121,6 +133,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     await appState.settings.testConnection(appState.api);
+  }
+
+  /// True when TURN is half-filled — configured enough to look intentional,
+  /// but not enough to allocate a relay.
+  bool _turnIncomplete() {
+    final filled = [_turnUrl.text, _turnUser.text, _turnCred.text]
+        .where((v) => v.trim().isNotEmpty)
+        .length;
+    return filled > 0 && filled < 3;
   }
 
   Future<void> _deepCheck() async {
@@ -251,6 +272,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   helperMaxLines: 3,
                 ),
               ),
+
+              const SizedBox(height: 20),
+              _SectionLabel('TURN relay (calls off WiFi)'),
+              const SizedBox(height: 6),
+              Text(
+                'Only needed to call a bot when this phone is not on the same '
+                'network as the voice server. On mobile data the phone is '
+                'behind carrier NAT and usually cannot reach the voice server '
+                'directly; a TURN relay gives it a public address that always '
+                'works. Leave blank for calls on WiFi.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _turnUrl,
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'TURN server',
+                  hintText: 'turn:relay.example.com:3478',
+                  prefixIcon: Icon(Icons.swap_calls),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _turnUser,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'TURN username',
+                  prefixIcon: Icon(Icons.person_outline),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _turnCred,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'TURN password',
+                  prefixIcon: Icon(Icons.password_outlined),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              if (_turnIncomplete()) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'All three TURN fields are required together — with any of '
+                  'them blank the relay is ignored.',
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.error),
+                ),
+              ],
 
               const SizedBox(height: 28),
               Row(

@@ -75,6 +75,23 @@ class CallState extends ChangeNotifier {
   bool speakerOn = true;
   bool _connected = false;
 
+  /// Raw WebRTC states, surfaced in the UI when a call fails.
+  ///
+  /// Without these a failure is just "it didn't connect", which is impossible
+  /// to act on — `iceState: failed` (no route) and `iceState: checking` (still
+  /// trying, timeout too short) need completely different responses.
+  String? _pcState;
+  String? _iceState;
+
+  String get diagnostics {
+    final parts = <String>[
+      if (_iceState != null) 'ice: $_iceState',
+      if (_pcState != null) 'pc: $_pcState',
+      'relay: ${config.hasTurn ? 'configured' : 'none'}',
+    ];
+    return parts.join('  ·  ');
+  }
+
   /// True once anything has been persisted server-side, so the chat screen
   /// knows to refetch when the call ends.
   bool didExchangeTurns = false;
@@ -140,12 +157,15 @@ class CallState extends ChangeNotifier {
 
       // 4. Peer connection. A blank STUN setting means LAN-only, where host
       //    candidates are all that's needed anyway.
-      final iceServers = <Map<String, dynamic>>[
-        if (config.stunUrl != null && config.stunUrl!.isNotEmpty)
-          {'urls': config.stunUrl},
-      ];
+      //
+      //    When TURN is configured, the PHONE allocates its own relay. That
+      //    matters because it does not depend on the voice server having a
+      //    relay of its own: the server can send media to our public relay
+      //    address, so one side holding a relay is enough. Without it, a call
+      //    from mobile data to a server that advertises only host+srflx
+      //    candidates has no viable candidate pair at all.
       final pc = await createPeerConnection({
-        'iceServers': iceServers,
+        'iceServers': config.iceServers,
         'sdpSemantics': 'unified-plan',
       });
       _pc = pc;
@@ -156,8 +176,42 @@ class CallState extends ChangeNotifier {
         if (event.streams.isNotEmpty) _applySpeaker();
       };
 
+      // Connectivity is detected from THREE independent signals, because no
+      // single one is dependable across platforms:
+      //
+      //   onConnectionState     — the unified state. Clean when it fires, but
+      //                           on Android flutter_webrtc frequently never
+      //                           delivers it. Relying on this alone makes a
+      //                           perfectly working call look like a timeout.
+      //   onIceConnectionState  — the legacy state. Reliable on Android, and
+      //                           `completed` is just as connected as
+      //                           `connected` (it means ICE finished checking).
+      //   data channel open     — proof the transport is up: nothing can open
+      //                           a DataChannel over a dead peer connection.
+      //
+      // Whichever arrives first wins; _markConnected is idempotent.
       pc.onConnectionState = (RTCPeerConnectionState state) {
+        _pcState = state.name;
         _onConnectionState(state);
+      };
+
+      pc.onIceConnectionState = (RTCIceConnectionState state) {
+        _iceState = state.name;
+        switch (state) {
+          case RTCIceConnectionState.RTCIceConnectionStateConnected:
+          case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+            _markConnected();
+            break;
+          case RTCIceConnectionState.RTCIceConnectionStateFailed:
+            // Terminal: ICE exhausted every candidate pair.
+            if (phase != CallPhase.ended) {
+              _fail(failureHint ?? _noRouteHint());
+            }
+            break;
+          default:
+            break;
+        }
+        _notify();
       };
 
       // 5. Publish the microphone.
@@ -174,6 +228,13 @@ class CallState extends ChangeNotifier {
         'text',
         RTCDataChannelInit(),
       );
+      // Third connectivity signal — see the comment above. A DataChannel
+      // cannot open unless DTLS completed, so this is positive proof.
+      _dataChannel!.onDataChannelState = (RTCDataChannelState state) {
+        if (state == RTCDataChannelState.RTCDataChannelOpen) {
+          _markConnected();
+        }
+      };
 
       // 7. Offer, then wait for ICE gathering. Non-trickle: the server wants
       //    one complete SDP.
@@ -267,28 +328,56 @@ class CallState extends ChangeNotifier {
   /// reachability rather than anything the app did wrong.
   void _startConnectTimeout() {
     _connectTimeout?.cancel();
-    _connectTimeout = Timer(const Duration(seconds: 15), () {
+    _connectTimeout = Timer(const Duration(seconds: 20), () {
       if (_disposed || _connected) return;
-      failureHint =
-          'Connected to MiniClosedAI, but the call could not reach the voice '
-          'server\'s media port. Call audio goes directly from this phone to '
-          'the voice service, so the phone needs to be on the same network as '
-          'it.';
+      failureHint = _noRouteHint();
       _notify();
     });
+  }
+
+  /// The failure message, chosen from what ICE actually reported.
+  ///
+  /// Guessing here is worse than useless: "join the same WiFi" sends someone
+  /// chasing a network problem when ICE is merely still checking, and
+  /// "still connecting" hides a genuine dead end. The raw states go in
+  /// [diagnostics] so a real failure can be reported precisely.
+  String _noRouteHint() {
+    if (_iceState != null && _iceState!.toLowerCase().contains('checking')) {
+      return 'Still negotiating a media path with the voice server. If this '
+          'persists, the phone and the voice service have no route between '
+          'them — set a TURN relay in Settings, or join the same WiFi.';
+    }
+    if (config.hasTurn) {
+      return 'Could not reach the voice server. Media goes directly from this '
+          'phone to the voice service, and neither the relay nor a direct '
+          'route got through.';
+    }
+    return 'Could not reach the voice server. Call audio goes straight from '
+        'this phone to the voice service, which is not possible from mobile '
+        'data without a relay. Either join the same WiFi network as the voice '
+        'server, or set a TURN relay in Settings.';
+  }
+
+  /// Idempotent: whichever connectivity signal arrives first promotes the call
+  /// to connected, and later ones are no-ops.
+  void _markConnected() {
+    if (_disposed || _connected) return;
+    _connected = true;
+    _connectTimeout?.cancel();
+    _connectTimeout = null;
+    failureHint = null;
+    // Only claim "Listening" once media is actually up — saying it during the
+    // handshake teaches the user to talk into a dead line.
+    if (phase == CallPhase.connecting) phase = CallPhase.listening;
+    _applySpeaker();
+    _notify();
   }
 
   void _onConnectionState(RTCPeerConnectionState state) {
     if (_disposed) return;
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-        _connected = true;
-        _connectTimeout?.cancel();
-        failureHint = null;
-        // Only claim "Listening" once media is actually up — saying it during
-        // the handshake teaches the user to talk into a dead line.
-        if (phase == CallPhase.connecting) phase = CallPhase.listening;
-        _applySpeaker();
+        _markConnected();
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
       case RTCPeerConnectionState.RTCPeerConnectionStateClosed:

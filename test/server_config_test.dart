@@ -155,6 +155,102 @@ void main() {
     });
   });
 
+  group('iceServers', () {
+    test('STUN only by default', () {
+      const c = ServerConfig(host: 'a.local');
+      expect(c.iceServers.length, 1);
+      expect(c.iceServers.first['urls'], ServerConfig.defaultStunUrl);
+      expect(c.hasTurn, isFalse);
+    });
+
+    test('empty when STUN is blanked and no TURN is set', () {
+      const c = ServerConfig(host: 'a.local', stunUrl: null);
+      expect(c.iceServers, isEmpty);
+      expect(c.hasTurn, isFalse);
+    });
+
+    test('adds the relay when all three TURN fields are present', () {
+      const c = ServerConfig(
+        host: 'a.local',
+        turnUrl: 'turn:relay.example.com:3478',
+        turnUsername: 'u',
+        turnCredential: 'p',
+      );
+      expect(c.iceServers.length, 2);
+      // STUN stays first so ICE still prefers a direct path; the relay is only
+      // used when nothing better works.
+      expect(c.iceServers.first['urls'], ServerConfig.defaultStunUrl);
+      final turn = c.iceServers.last;
+      expect(turn['urls'], 'turn:relay.example.com:3478');
+      expect(turn['username'], 'u');
+      expect(turn['credential'], 'p');
+      expect(c.hasTurn, isTrue);
+    });
+
+    test('ignores a half-configured relay rather than sending a broken one',
+        () {
+      // A TURN allocation without credentials is rejected by the relay, and the
+      // failure is indistinguishable from having no TURN at all — so it must
+      // not be advertised.
+      const noUser = ServerConfig(
+          host: 'a.local', turnUrl: 'turn:r:3478', turnCredential: 'p');
+      const noPass = ServerConfig(
+          host: 'a.local', turnUrl: 'turn:r:3478', turnUsername: 'u');
+      const noUrl = ServerConfig(
+          host: 'a.local', turnUsername: 'u', turnCredential: 'p');
+      for (final c in [noUser, noPass, noUrl]) {
+        expect(c.hasTurn, isFalse);
+        expect(c.iceServers.length, 1);
+      }
+    });
+
+    test('recognises turns: as a relay too', () {
+      const c = ServerConfig(
+        host: 'a.local',
+        turnUrl: 'turns:relay.example.com:5349?transport=tcp',
+        turnUsername: 'u',
+        turnCredential: 'p',
+      );
+      expect(c.hasTurn, isTrue);
+    });
+
+    test('a STUN url is never mistaken for a relay', () {
+      const c = ServerConfig(host: 'a.local', stunUrl: 'stun:stun.example:3478');
+      expect(c.hasTurn, isFalse);
+    });
+  });
+
+  group('sanitize — TURN', () {
+    test('trims and keeps all three fields', () {
+      final c = ServerConfig.sanitize(
+        base: base,
+        rawHost: 'h.local',
+        rawPort: '8095',
+        rawTurnUrl: '  turn:r.example.com:3478 ',
+        rawTurnUsername: ' user ',
+        rawTurnCredential: ' pass ',
+      );
+      expect(c.turnUrl, 'turn:r.example.com:3478');
+      expect(c.turnUsername, 'user');
+      expect(c.turnCredential, 'pass');
+      expect(c.hasTurn, isTrue);
+    });
+
+    test('blank TURN fields normalise to null', () {
+      final c = ServerConfig.sanitize(
+        base: base,
+        rawHost: 'h.local',
+        rawPort: '8095',
+        rawTurnUrl: '   ',
+        rawTurnUsername: '',
+        rawTurnCredential: null,
+      );
+      expect(c.turnUrl, isNull);
+      expect(c.turnUsername, isNull);
+      expect(c.turnCredential, isNull);
+    });
+  });
+
   group('copyWith', () {
     test('changes one field and leaves the rest alone', () {
       const c = ServerConfig(host: 'a.local', port: 1234, token: 't');
@@ -175,6 +271,20 @@ void main() {
     test('clearStun blanks the STUN server for LAN-only use', () {
       const c = ServerConfig(host: 'a.local');
       expect(c.copyWith(clearStun: true).stunUrl, isNull);
+    });
+
+    test('clearTurn removes every relay field at once', () {
+      const c = ServerConfig(
+        host: 'a.local',
+        turnUrl: 'turn:r:3478',
+        turnUsername: 'u',
+        turnCredential: 'p',
+      );
+      final cleared = c.copyWith(clearTurn: true);
+      expect(cleared.turnUrl, isNull);
+      expect(cleared.turnUsername, isNull);
+      expect(cleared.turnCredential, isNull);
+      expect(cleared.hasTurn, isFalse);
     });
   });
 }

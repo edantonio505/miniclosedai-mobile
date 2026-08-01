@@ -96,6 +96,9 @@ class ServerConfig {
     this.token,
     this.allowBadCert = true,
     this.stunUrl = defaultStunUrl,
+    this.turnUrl,
+    this.turnUsername,
+    this.turnCredential,
   });
 
   /// The browser client uses this same STUN server (static/app.js:4461).
@@ -115,7 +118,52 @@ class ServerConfig {
   /// waiting on a STUN server that can't be reached just costs 3 seconds.
   final String? stunUrl;
 
+  /// TURN relay for call mode, e.g. `turn:relay.example.com:3478`.
+  ///
+  /// Only needed when calling from outside the voice server's network. A voice
+  /// server advertises `host` candidates (its LAN IPs) and one `srflx`
+  /// candidate (its router's NAT mapping). On WiFi the phone matches a host
+  /// candidate and connects. On mobile data it can do neither: the srflx port
+  /// is a fresh ephemeral mapping every call, and phones sit behind
+  /// carrier-grade NAT — usually symmetric, which defeats hole punching.
+  ///
+  /// Configuring TURN here gives the PHONE a publicly reachable relay address
+  /// of its own. The voice server can then send media to that address, which
+  /// works even when the server advertises no relay candidate itself — one side
+  /// holding a relay is enough to complete the connection.
+  final String? turnUrl;
+  final String? turnUsername;
+  final String? turnCredential;
+
   bool get isConfigured => host.isNotEmpty;
+
+  /// The `iceServers` list handed to `createPeerConnection`.
+  ///
+  /// STUN first so ICE still prefers a direct path; the relay is a fallback and
+  /// only carries media when nothing better works, so a LAN call is unaffected.
+  List<Map<String, dynamic>> get iceServers {
+    final servers = <Map<String, dynamic>>[];
+    if (stunUrl != null && stunUrl!.isNotEmpty) {
+      servers.add({'urls': stunUrl});
+    }
+    // All three are required together — a TURN allocation without credentials
+    // is rejected by the relay, and the resulting failure is indistinguishable
+    // from having configured no TURN at all.
+    if ((turnUrl ?? '').isNotEmpty &&
+        (turnUsername ?? '').isNotEmpty &&
+        (turnCredential ?? '').isNotEmpty) {
+      servers.add({
+        'urls': turnUrl,
+        'username': turnUsername,
+        'credential': turnCredential,
+      });
+    }
+    return servers;
+  }
+
+  /// True when call mode can fall back to a relay.
+  bool get hasTurn => iceServers.any(
+      (s) => (s['urls'] as String?)?.startsWith(RegExp(r'turns?:')) ?? false);
 
   /// IPv6 literals need bracketing before they can go in a URL.
   String get _hostForUrl =>
@@ -132,6 +180,10 @@ class ServerConfig {
     bool? allowBadCert,
     String? stunUrl,
     bool clearStun = false,
+    String? turnUrl,
+    String? turnUsername,
+    String? turnCredential,
+    bool clearTurn = false,
   }) {
     return ServerConfig(
       scheme: scheme ?? this.scheme,
@@ -140,6 +192,10 @@ class ServerConfig {
       token: clearToken ? null : (token ?? this.token),
       allowBadCert: allowBadCert ?? this.allowBadCert,
       stunUrl: clearStun ? null : (stunUrl ?? this.stunUrl),
+      turnUrl: clearTurn ? null : (turnUrl ?? this.turnUrl),
+      turnUsername: clearTurn ? null : (turnUsername ?? this.turnUsername),
+      turnCredential:
+          clearTurn ? null : (turnCredential ?? this.turnCredential),
     );
   }
 
@@ -154,6 +210,9 @@ class ServerConfig {
     required String rawPort,
     String? rawToken,
     String? rawStun,
+    String? rawTurnUrl,
+    String? rawTurnUsername,
+    String? rawTurnCredential,
   }) {
     var scheme = base.scheme;
     var host = rawHost.trim();
@@ -195,14 +254,22 @@ class ServerConfig {
 
     final token = rawToken?.trim();
     final stun = rawStun?.trim();
+    final turn = rawTurnUrl?.trim();
+    final turnUser = rawTurnUsername?.trim();
+    final turnPass = rawTurnCredential?.trim();
+
+    String? orNull(String? v) => (v == null || v.isEmpty) ? null : v;
 
     return ServerConfig(
       scheme: scheme,
       host: host,
       port: (port > 0 && port <= 65535) ? port : base.port,
-      token: (token == null || token.isEmpty) ? null : token,
+      token: orNull(token),
       allowBadCert: base.allowBadCert,
-      stunUrl: (stun == null || stun.isEmpty) ? null : stun,
+      stunUrl: orNull(stun),
+      turnUrl: orNull(turn),
+      turnUsername: orNull(turnUser),
+      turnCredential: orNull(turnPass),
     );
   }
 }
