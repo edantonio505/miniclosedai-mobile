@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- MiniClosedAI Mobile launcher icon: a robot face.
+       Palette is taken from lib/theme/app_theme.dart so the icon matches the
+       app it opens: _seed #6B8AFD and _darkBackground #101216.
+       Drawn for legibility at 48px: few shapes, heavy strokes, high contrast. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7C99FF"/>
+      <stop offset="1" stop-color="#4A63D8"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DDE4FA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background tile -->
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+
+  <!-- Antenna -->
+  <rect x="245" y="86" width="22" height="58" rx="11" fill="url(#face)"/>
+  <circle cx="256" cy="76" r="26" fill="url(#face)"/>
+  <circle cx="256" cy="76" r="11" fill="#4A63D8"/>
+
+  <!-- Ears -->
+  <rect x="58" y="232" width="38" height="96" rx="19" fill="url(#face)"/>
+  <rect x="416" y="232" width="38" height="96" rx="19" fill="url(#face)"/>
+
+  <!-- Head -->
+  <rect x="92" y="140" width="328" height="264" rx="62" fill="url(#face)"/>
+
+  <!-- Visor: the dark inset the eyes sit in -->
+  <rect x="128" y="182" width="256" height="128" rx="52" fill="#101216"/>
+
+  <!-- Eyes, with a glint so the face reads as "awake" -->
+  <circle cx="196" cy="246" r="34" fill="#7C99FF"/>
+  <circle cx="316" cy="246" r="34" fill="#7C99FF"/>
+  <circle cx="186" cy="236" r="11" fill="#EAF0FF"/>
+  <circle cx="306" cy="236" r="11" fill="#EAF0FF"/>
+
+  <!-- Mouth grill -->
+  <rect x="176" y="336" width="160" height="40" rx="20" fill="#101216"/>
+  <rect x="212" y="346" width="14" height="20" rx="7" fill="#7C99FF"/>
+  <rect x="249" y="346" width="14" height="20" rx="7" fill="#7C99FF"/>
+  <rect x="286" y="346" width="14" height="20" rx="7" fill="#7C99FF"/>
+</svg>
