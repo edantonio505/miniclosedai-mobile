@@ -62,6 +62,16 @@ dependencies:
   # Forces minSdk >= 23 (we use 24) and iOS >= 12 — see PLATFORM_SETUP.md.
   flutter_webrtc: ^0.12.0
 
+  # Camera + gallery for vision bots. Chosen over a camera plugin because it
+  # delegates to the system camera app via ACTION_IMAGE_CAPTURE — no CAMERA
+  # permission to declare, no runtime prompt, no preview surface to manage.
+  #
+  # Its maxWidth/maxHeight/imageQuality arguments do the downscaling natively,
+  # which is why there is no `image` package here: resizing a 12MP photo in
+  # pure Dart on the UI isolate would jank badly, and the server takes the
+  # bytes inline as a data URL.
+  image_picker: ^1.1.2
+
   # Mic permission UX with an "open app settings" path when permanently denied.
   # Droppable if it causes resolution grief — record.hasPermission() and
   # getUserMedia both prompt on their own.

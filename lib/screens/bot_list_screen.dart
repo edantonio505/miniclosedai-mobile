@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
@@ -6,6 +8,7 @@ import '../state/bot_list_state.dart';
 import '../widgets/bot_card.dart';
 import '../widgets/error_view.dart';
 import 'chat_screen.dart';
+import 'network_screen.dart';
 import 'settings_screen.dart';
 
 /// The home screen: every bot on the configured server.
@@ -32,6 +35,10 @@ class _BotListScreenState extends State<BotListScreen> {
     // Capability probe rides along with the first load so the chat screen
     // already knows whether to offer voice.
     await appState.bots.probeCapabilities();
+    // Deliberately NOT awaited: this one is slow (the gateway fans out to
+    // every backend) and nothing on screen waits for it. It only decides
+    // whether a chat screen offers the camera button.
+    unawaited(appState.bots.probeModelCatalog());
   }
 
   Future<void> _openSettings() async {
@@ -41,6 +48,12 @@ class _BotListScreenState extends State<BotListScreen> {
     if (!mounted) return;
     // The server may have changed while we were away.
     await _load();
+  }
+
+  void _openNetwork() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const NetworkScreen()),
+    );
   }
 
   void _openBot(Bot bot) {
@@ -59,6 +72,11 @@ class _BotListScreenState extends State<BotListScreen> {
           appBar: AppBar(
             title: Text(state.instance?.displayName ?? 'MiniClosedAI'),
             actions: [
+              IconButton(
+                icon: const Icon(Icons.hub_outlined),
+                tooltip: 'Network',
+                onPressed: _openNetwork,
+              ),
               IconButton(
                 icon: const Icon(Icons.refresh),
                 tooltip: 'Refresh',

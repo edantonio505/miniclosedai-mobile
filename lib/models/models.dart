@@ -415,18 +415,35 @@ class ChatMessage {
     required this.displayText,
     this.attachments = const [],
     this.imagePartCount = 0,
+    this.imageBytes = const [],
     this.edited = false,
     this.editedAt,
     this.raw,
   });
 
+  /// Roughly 3 MB of decoded image. Comfortably above anything this app
+  /// uploads (see ImageCapture) and below what one bubble can afford.
+  static const int maxInlineImageBytes = 3 * 1024 * 1024;
+
+  /// Per turn. A turn with more images than this shows the extras as a count.
+  static const int maxInlineImages = 4;
+
   final String role; // 'user' | 'assistant'
   final String displayText;
   final List<AttachmentMeta> attachments;
 
-  /// Inline images are the user's *original* uploads and can be large, so v1
-  /// shows a count chip rather than rendering them.
+  /// How many `image_url` parts the turn carries, including any this client
+  /// declined to decode.
   final int imagePartCount;
+
+  /// Decoded thumbnails for the inline images, in wire order.
+  ///
+  /// Bounded on purpose — see [maxInlineImageBytes] and [maxInlineImages].
+  /// Images uploaded from a browser can be the user's untouched 12MP original,
+  /// and a long conversation full of those would exhaust memory. Anything over
+  /// the cap still counts towards [imagePartCount] and renders as a chip, so
+  /// nothing silently disappears.
+  final List<Uint8List> imageBytes;
 
   final bool edited;
   final DateTime? editedAt;
@@ -440,6 +457,7 @@ class ChatMessage {
     final content = j['content'];
     String text = '';
     var imageCount = 0;
+    final images = <Uint8List>[];
 
     // Priority order matters: display_text is the server's own answer to
     // "what did the human actually type", with the [Attached: …] preamble
@@ -459,6 +477,10 @@ class ChatMessage {
           if (t is String && t.isNotEmpty) buf.add(t);
         } else if (type == 'image_url') {
           imageCount++;
+          if (images.length < maxInlineImages) {
+            final decoded = _decodeImagePart(part['image_url']);
+            if (decoded != null) images.add(decoded);
+          }
         }
       }
       text = buf.join('\n\n');
@@ -477,6 +499,7 @@ class ChatMessage {
       displayText: text,
       attachments: attachments,
       imagePartCount: imageCount,
+      imageBytes: images,
       edited: j['edited'] == true,
       editedAt: parseServerTime(j['edited_at'] as String?),
       raw: j,
@@ -484,8 +507,74 @@ class ChatMessage {
   }
 
   /// A locally-created turn that hasn't round-tripped through the server yet.
-  factory ChatMessage.local({required String role, required String text}) =>
-      ChatMessage(role: role, displayText: text);
+  factory ChatMessage.local({
+    required String role,
+    required String text,
+    List<Uint8List> images = const [],
+  }) =>
+      ChatMessage(
+        role: role,
+        displayText: text,
+        imagePartCount: images.length,
+        imageBytes: images,
+      );
+
+  /// An `image_url` part is `{url: "data:image/jpeg;base64,..."}`.
+  ///
+  /// Remote URLs are skipped rather than fetched: this app has no image cache,
+  /// and a bubble is the wrong place to start an unbounded download.
+  static Uint8List? _decodeImagePart(dynamic imageUrl) {
+    if (imageUrl is! Map) return null;
+    final url = imageUrl['url'];
+    if (url is! String || !url.startsWith('data:')) return null;
+    final comma = url.indexOf(',');
+    if (comma < 0) return null;
+    // Estimate the decoded size from the base64 length before spending the
+    // allocation — 4 chars in, 3 bytes out.
+    if ((url.length - comma) * 3 ~/ 4 > maxInlineImageBytes) return null;
+    return decodeDataUrl(url);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Outgoing attachments
+// ---------------------------------------------------------------------------
+
+/// One file being sent up with a turn.
+///
+/// Mirrors the server's `AttachmentSpec`: `name` and `kind` are required,
+/// `kind` is one of image / text / pdf, and the payload rides inline as a data
+/// URL. There is no upload endpoint — the bytes go in the chat body.
+///
+/// The body is `extra="forbid"`, so this serialises exactly the keys the
+/// server declares and omits the ones it does not need.
+class OutgoingAttachment {
+  const OutgoingAttachment({
+    required this.name,
+    required this.bytes,
+    required this.mime,
+    this.kind = 'image',
+  });
+
+  final String name;
+  final Uint8List bytes;
+  final String mime;
+  final String kind;
+
+  /// `name` is capped at 400 characters server-side; a camera filename is
+  /// nowhere near that, but a gallery pick from a deeply nested path can be.
+  String get safeName {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return 'image';
+    return trimmed.length <= 400 ? trimmed : trimmed.substring(0, 400);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': safeName,
+        'kind': kind,
+        'mime': mime,
+        'data_url': 'data:$mime;base64,${base64Encode(bytes)}',
+      };
 }
 
 /// Attachment metadata the server records alongside a turn (app.py:3660-3680).

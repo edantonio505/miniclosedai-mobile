@@ -2,13 +2,20 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
+import 'markdown_text.dart';
 
 /// One turn in the conversation.
 ///
-/// Assistant replies are rendered as plain selectable text rather than
-/// markdown. The server sends markdown and the web UI renders it, but a
-/// markdown dependency is out of scope for v1 — plain text is honest about
-/// what it is, whereas half-rendered markdown is worse than none.
+/// Assistant replies are rendered as Markdown; the user's own turns are not.
+///
+/// That asymmetry is deliberate. The server sends Markdown and the model means
+/// it, so a reply full of raw `**` is just broken. What the *user* typed is
+/// theirs — silently eating their asterisks, or turning `2 * 3 * 4` into
+/// italics, would be the app editing their words back at them.
+///
+/// The original objection to Markdown here — that half-rendered Markdown is
+/// worse than none — still stands, and is answered in the parser rather than
+/// avoided: see the tolerance rule in models/markdown.dart.
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
     super.key,
@@ -48,13 +55,20 @@ class MessageBubble extends StatelessWidget {
         crossAxisAlignment:
             isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
+          if (message.imageBytes.isNotEmpty)
+            _InlineImages(message: message, alignEnd: isUser),
           if (message.attachments.isNotEmpty || message.imagePartCount > 0)
             _Attachments(message: message),
           if (message.displayText.isNotEmpty)
-            SelectableText(
-              message.displayText,
-              style: theme.textTheme.bodyMedium,
-            ),
+            isUser
+                ? SelectableText(
+                    message.displayText,
+                    style: theme.textTheme.bodyMedium,
+                  )
+                : MarkdownText(
+                    text: message.displayText,
+                    style: theme.textTheme.bodyMedium,
+                  ),
           if (message.edited)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -80,8 +94,50 @@ class MessageBubble extends StatelessWidget {
   }
 }
 
-/// Attachment chips. Images are counted rather than rendered — the inline
-/// base64 in `content` is the user's original upload and can be very large.
+/// The images a turn carries, as thumbnails.
+///
+/// Only the ones ChatMessage was willing to decode appear here — anything over
+/// its size or count cap is left to the chip below, so a huge browser upload
+/// still shows up, just not as pixels. Decoding happens at `cacheWidth`, which
+/// bounds the bitmap regardless of the source resolution: a 1600px JPEG
+/// decoded at full size would hold ~10 MB as a bitmap for a 150px box.
+class _InlineImages extends StatelessWidget {
+  const _InlineImages({required this.message, required this.alignEnd});
+
+  final ChatMessage message;
+  final bool alignEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        alignment: alignEnd ? WrapAlignment.end : WrapAlignment.start,
+        children: [
+          for (final bytes in message.imageBytes)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(
+                bytes,
+                width: 150,
+                fit: BoxFit.cover,
+                cacheWidth: 450,
+                // A turn that round-tripped through the server can carry an
+                // image this device cannot decode (HEIC from another phone).
+                // The chip below still names it.
+                errorBuilder: (context, _, __) => const SizedBox.shrink(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Attachment chips. Images that were too large to decode are counted here
+/// rather than rendered.
 class _Attachments extends StatelessWidget {
   const _Attachments({required this.message});
 
@@ -104,12 +160,14 @@ class _Attachments extends StatelessWidget {
     }
 
     // Only surface a raw image count when there was no attachment metadata to
-    // describe them, otherwise the same file gets two chips.
-    if (message.attachments.isEmpty && message.imagePartCount > 0) {
+    // describe them, otherwise the same file gets two chips. Images already
+    // rendered as thumbnails are subtracted, so the chip counts exactly what
+    // is NOT visible rather than restating the whole turn.
+    final undrawn = message.imagePartCount - message.imageBytes.length;
+    if (message.attachments.isEmpty && undrawn > 0) {
       chips.add(_Chip(
         icon: Icons.image_outlined,
-        label: '${message.imagePartCount} image'
-            '${message.imagePartCount == 1 ? '' : 's'}',
+        label: '$undrawn more image${undrawn == 1 ? '' : 's'}',
       ));
     }
 
@@ -242,7 +300,11 @@ class StreamingBubble extends StatelessWidget {
             if (text.isEmpty && thinking.isEmpty)
               const _TypingIndicator()
             else if (text.isNotEmpty)
-              Text(text, style: theme.textTheme.bodyMedium),
+              // Rendered live rather than after the fact: the parser leaves
+              // an unterminated `**` as literal text, so a half-arrived
+              // construct shows what the model actually sent instead of
+              // flickering the rest of the reply into bold.
+              MarkdownText(text: text, style: theme.textTheme.bodyMedium),
           ],
         ),
       ),

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../models/models.dart';
+import '../data/image_capture.dart';
 import '../state/app_state.dart';
 import '../state/chat_state.dart';
 import '../state/voice_turn_state.dart';
@@ -29,6 +31,7 @@ class _ChatScreenState extends State<ChatScreen> {
   late final VoiceTurnState _voice;
   final TextEditingController _composer = TextEditingController();
   final ScrollController _scroll = ScrollController();
+  final ImageCapture _capture = ImageCapture();
 
   /// Auto-scroll is suppressed while the user is reading back through history —
   /// yanking them to the bottom on every token makes a streaming reply
@@ -72,6 +75,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final restored = _chat.restoredText;
     if (restored != null) {
       _composer.text = restored;
+      // The photo comes back too — otherwise a 409 would mean walking back to
+      // the document and shooting it again.
+      final images = _chat.restoredAttachments;
+      if (images.isNotEmpty) {
+        setState(() => _attachments = List.of(images));
+      }
       _chat.consumeRestoredText();
     }
     if (_stickToBottom) _scrollToBottom();
@@ -82,6 +91,76 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!_scroll.hasClients) return;
       _scroll.jumpTo(_scroll.position.maxScrollExtent);
     });
+  }
+
+  /// Staged images, held here rather than in ChatState because they belong to
+  /// the composer: they exist only until the turn is sent, and a screen that
+  /// never sends one should leave no trace in the conversation's state.
+  List<OutgoingAttachment> _attachments = const [];
+
+  bool get _canAttach =>
+      kUseImageAttachments && appState.bots.mayAcceptImages(widget.bot.model);
+
+  Future<void> _pickImage() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.of(context).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from library'),
+              onTap: () => Navigator.of(context).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    final result = await _capture.pick(source);
+    if (!mounted) return;
+    if (result.isCancelled) return;
+    if (result.error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(result.error!)));
+      return;
+    }
+    setState(() => _attachments = [..._attachments, result.attachment!]);
+  }
+
+  void _removeAttachment(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    setState(() {
+      final next = List.of(_attachments)..removeAt(index);
+      _attachments = next;
+    });
+  }
+
+  /// Push-to-talk, carrying whatever is staged in the composer.
+  ///
+  /// The attachments are cleared only if the turn reported that it used them —
+  /// a tap instead of a hold, or a recognizer that heard nothing, must leave
+  /// the photo exactly where it was rather than making the user shoot it again.
+  Future<void> _sendVoice() async {
+    final staged = _attachments;
+    final used = await _voice.stopAndSend(attachments: staged);
+    if (!mounted || !used) return;
+    setState(() => _attachments = const []);
+  }
+
+  Future<void> _send(String text) async {
+    final outgoing = _attachments;
+    // Cleared before the await so a slow upload cannot be double-sent by an
+    // impatient second tap.
+    setState(() => _attachments = const []);
+    await _chat.send(text, attachments: outgoing);
   }
 
   Future<void> _openCall() async {
@@ -243,15 +322,18 @@ class _ChatScreenState extends State<ChatScreen> {
                 controller: _composer,
                 generating: _chat.generating,
                 enabled: !_voice.isBusy,
-                onSend: _chat.send,
+                onSend: _send,
                 onStop: _chat.cancel,
+                attachments: _attachments,
+                onAttach: _canAttach ? _pickImage : null,
+                onRemoveAttachment: _removeAttachment,
                 micButton: voiceAvailable
                     ? MicButton(
                         recording: _voice.phase == VoicePhase.recording,
                         enabled: !_chat.busy && !_voice.isBusy,
                         elapsed: _voice.elapsed,
                         onStart: _voice.startRecording,
-                        onFinish: _voice.stopAndSend,
+                        onFinish: _sendVoice,
                         onCancel: _voice.cancelRecording,
                       )
                     : null,
@@ -281,7 +363,10 @@ class _ChatScreenState extends State<ChatScreen> {
       if (_chat.pendingUserText != null)
         MessageBubble(
           message: ChatMessage.local(
-              role: 'user', text: _chat.pendingUserText!),
+            role: 'user',
+            text: _chat.pendingUserText!,
+            images: _chat.pendingImages,
+          ),
           isPending: true,
         ),
       if (_chat.generating || _chat.hasStreamingContent)

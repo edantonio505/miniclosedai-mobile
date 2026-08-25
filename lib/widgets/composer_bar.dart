@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../models/models.dart';
 import '../theme/app_theme.dart';
 
 /// The message input row.
@@ -16,6 +17,9 @@ class ComposerBar extends StatelessWidget {
     this.enabled = true,
     this.micButton,
     this.hintText = 'Message',
+    this.attachments = const [],
+    this.onAttach,
+    this.onRemoveAttachment,
   });
 
   final TextEditingController controller;
@@ -30,9 +34,19 @@ class ComposerBar extends StatelessWidget {
 
   final String hintText;
 
+  /// Staged images, shown above the input until the turn is sent.
+  final List<OutgoingAttachment> attachments;
+
+  /// Omitted when the bot's model cannot accept images, or when image
+  /// attachment is compiled out.
+  final VoidCallback? onAttach;
+  final ValueChanged<int>? onRemoveAttachment;
+
   void _submit() {
     final text = controller.text.trim();
-    if (text.isEmpty) return;
+    // A photo with no caption is a valid turn: "what is this" is implied by
+    // the bot's own system prompt, which is the whole point of an extractor.
+    if (text.isEmpty && attachments.isEmpty) return;
     controller.clear();
     onSend(text);
   }
@@ -53,37 +67,142 @@ class ComposerBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            if (micButton != null) ...[
-              micButton!,
-              const SizedBox(width: 6),
-            ],
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: enabled,
-                minLines: 1,
-                maxLines: 5,
-                textInputAction: TextInputAction.newline,
-                keyboardType: TextInputType.multiline,
-                decoration: InputDecoration(
-                  hintText: hintText,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 12),
-                ),
+            if (attachments.isNotEmpty)
+              _AttachmentStrip(
+                attachments: attachments,
+                onRemove: onRemoveAttachment,
               ),
-            ),
-            const SizedBox(width: 8),
-            _ActionButton(
-              generating: generating,
-              enabled: enabled,
-              onSend: _submit,
-              onStop: onStop,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (micButton != null) ...[
+                  micButton!,
+                  const SizedBox(width: 6),
+                ],
+                if (onAttach != null) ...[
+                  _AttachButton(enabled: enabled, onTap: onAttach!),
+                  const SizedBox(width: 4),
+                ],
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    enabled: enabled,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.newline,
+                    keyboardType: TextInputType.multiline,
+                    decoration: InputDecoration(
+                      hintText: hintText,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _ActionButton(
+                  generating: generating,
+                  enabled: enabled,
+                  onSend: _submit,
+                  onStop: onStop,
+                ),
+              ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Thumbnails of what is about to be sent.
+///
+/// Staged rather than sent immediately so a photo can carry a caption, and so
+/// a misfired shot can be dropped before it costs an upload.
+class _AttachmentStrip extends StatelessWidget {
+  const _AttachmentStrip({required this.attachments, this.onRemove});
+
+  final List<OutgoingAttachment> attachments;
+  final ValueChanged<int>? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 78,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(bottom: 8, left: 2, right: 2),
+        itemCount: attachments.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, i) {
+          final attachment = attachments[i];
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.memory(
+                  attachment.bytes,
+                  width: 70,
+                  height: 70,
+                  fit: BoxFit.cover,
+                  // Decode at thumbnail size. Without this the full bitmap is
+                  // held in memory for a 70px box.
+                  cacheWidth: 210,
+                ),
+              ),
+              if (onRemove != null)
+                Positioned(
+                  top: -6,
+                  right: -6,
+                  child: Material(
+                    color: Theme.of(context).colorScheme.surface,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => onRemove!(i),
+                      child: const Padding(
+                        padding: EdgeInsets.all(3),
+                        child: Icon(Icons.close, size: 15),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AttachButton extends StatelessWidget {
+  const _AttachButton({required this.enabled, required this.onTap});
+
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: AppTheme.panel(context),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Icon(
+            Icons.add_a_photo_outlined,
+            size: 21,
+            color: enabled
+                ? scheme.onSurface.withOpacity(0.75)
+                : scheme.onSurface.withOpacity(0.3),
+          ),
         ),
       ),
     );
@@ -133,9 +252,8 @@ class _ActionButton extends StatelessWidget {
           child: Icon(
             Icons.arrow_upward,
             size: 22,
-            color: enabled
-                ? scheme.onPrimary
-                : scheme.onSurface.withOpacity(0.35),
+            color:
+                enabled ? scheme.onPrimary : scheme.onSurface.withOpacity(0.35),
           ),
         ),
       ),

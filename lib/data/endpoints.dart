@@ -8,6 +8,12 @@
 /// knowledge, apps, imports/exports, OpenAI-compatible routes). This app is
 /// deliberately bot-interaction-only — if you find yourself adding a path for
 /// bot *management*, it belongs in the web UI instead.
+///
+/// The one deliberate exception is **read-only observability**: `/api/backends`,
+/// `/api/backends/{id}/status` and `/api/models` back the Network screen, which
+/// shows where a bot's model is actually served from. They are GET-only here
+/// and must stay that way — creating, editing or deleting a backend is still
+/// web-UI work. This app must never write to those paths.
 library;
 
 class Endpoints {
@@ -64,6 +70,16 @@ class Endpoints {
   /// Same stream, but the client supplies the transcript. (app.py:4801)
   static String voiceSay(int id) => '/api/conversations/$id/voice/say';
 
+  /// ASR only: multipart audio in, `{transcript}` out. No bot, no TTS.
+  ///
+  /// Used for the one case the voice endpoints cannot serve — a spoken turn
+  /// that also carries an image. `VoiceSayRequest` is `extra="forbid"` and
+  /// `/voice/turn`'s form takes only `audio` and `language`, so neither can
+  /// carry an attachment. Transcribing separately lets the words and the
+  /// picture go to the model together over `/chat/stream`.
+  static String voiceTranscribe(int id) =>
+      '/api/conversations/$id/voice/transcribe';
+
   // --- live call ------------------------------------------------------------
 
   /// Body is `{voice, language}` and NOTHING else — extra="forbid".
@@ -79,4 +95,19 @@ class Endpoints {
   /// the one sent in the offer. (app.py:5218)
   static String callEvents(int id, String webrtcId) =>
       '/api/conversations/$id/call/events/$webrtcId';
+
+  // --- network topology (READ-ONLY, see the scope note above) ---------------
+
+  /// Every backend the gateway knows about — the node list. Includes the
+  /// `kind: voice` nodes, which [models] does NOT return, so this is the only
+  /// complete enumeration of the mesh.
+  static const String backends = '/api/backends';
+
+  /// Per-node health: `{running, base_url, kind, enabled}`. The only health
+  /// source for voice nodes, and what the detail screen's re-check uses.
+  static String backendStatus(int id) => '/api/backends/$id/status';
+
+  /// The LLM nodes plus their full model catalog and a `running` flag, in one
+  /// response. Expensive — the gateway fans out to each backend to build it.
+  static const String models = '/api/models';
 }

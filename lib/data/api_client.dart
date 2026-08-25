@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart' show MediaType;
 
 import '../models/models.dart';
+import '../models/network.dart';
 import 'endpoints.dart';
 import 'http_core.dart';
 import 'sse.dart';
@@ -148,10 +149,105 @@ class ApiClient {
     return info['title'] == 'MiniClosedAI';
   }
 
+  // --- network topology (read-only) -----------------------------------------
+
+  /// The complete node list, voice nodes included.
+  ///
+  /// [listModelCatalog] does NOT return `kind: voice` backends, so this is the
+  /// only enumeration of the whole mesh — building the graph from the catalog
+  /// alone silently drops every voice node.
+  Future<List<Backend>> listBackends() async {
+    final data = await get(Endpoints.backends,
+        timeout: const Duration(seconds: 15));
+    if (data is! List) throw ApiException(200, 'Expected a list of backends.');
+    return data
+        .whereType<Map>()
+        .map((e) => Backend.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  /// The LLM nodes with their catalogs and health.
+  ///
+  /// The 30s timeout is not padding: the gateway answers this by fanning out
+  /// to every backend it has, so one unreachable node costs whatever the
+  /// server's own per-backend timeout is before this returns at all. Measured
+  /// at ~1.1s against a healthy mesh with one node down.
+  Future<List<BackendCatalogEntry>> listModelCatalog() async {
+    final data = await get(Endpoints.models,
+        timeout: const Duration(seconds: 30));
+    if (data is! Map) throw ApiException(200, 'Expected a catalog object.');
+    final raw = data['backends'];
+    if (raw is! List) return const <BackendCatalogEntry>[];
+    return raw
+        .whereType<Map>()
+        .map((e) => BackendCatalogEntry.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  /// Health for one node, as reported by the gateway.
+  ///
+  /// This is the gateway probing its own backend — the phone never touches a
+  /// backend's address. Returns [NodeHealth.unknown] rather than throwing when
+  /// the shape is unexpected, because an unknown node must not render as down.
+  Future<NodeHealth> getBackendStatus(int id) async {
+    final data = await get(Endpoints.backendStatus(id),
+        timeout: const Duration(seconds: 10));
+    if (data is! Map) return NodeHealth.unknown;
+    final j = data.cast<String, dynamic>();
+    return NodeHealth.from(
+      enabled: asBool(j['enabled'], orElse: true),
+      running: asBoolOrNull(j['running']),
+    );
+  }
+
+  /// Round trip to the gateway, for the edge tier.
+  ///
+  /// Measures a *warm* connection, which is the honest number to show for a
+  /// chat app that is already talking to the server. Note the first call after
+  /// an idle gap pays a fresh TCP+TLS handshake, because `HttpCore.raw`
+  /// deliberately keeps `idleTimeout` at 3s — callers discard the first sample.
+  Future<Duration> pingGateway() async {
+    final sw = Stopwatch()..start();
+    await get(Endpoints.instance, timeout: const Duration(seconds: 5));
+    sw.stop();
+    return sw.elapsed;
+  }
+
   Future<bool> cancelGeneration(int botId) async {
     final data = await post(Endpoints.generationCancel(botId));
     if (data is Map) return data['cancelled'] == true;
     return false;
+  }
+
+  /// Runs ASR on recorded audio and returns the text.
+  ///
+  /// Unlike [openMultipartSse] this is a plain request/response: the endpoint
+  /// does no generation, so there is nothing to stream.
+  Future<String?> transcribeAudio(
+    int botId, {
+    required List<int> audioBytes,
+    String filename = 'voice.wav',
+    String contentType = 'audio/wav',
+  }) async {
+    final request = http.MultipartRequest(
+      'POST',
+      _uri(Endpoints.voiceTranscribe(botId)),
+    );
+    final token = config.token;
+    if (token != null && token.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+    request.headers['Accept'] = 'application/json';
+    request.files.add(http.MultipartFile.fromBytes(
+      'audio',
+      audioBytes,
+      filename: filename,
+      contentType: _parseMediaType(contentType),
+    ));
+
+    final response = await HttpCore.multipart.send(request);
+    final body = await response.stream.bytesToString();
+    return extractTranscript(_decode(response.statusCode, body));
   }
 
   // --- SSE ------------------------------------------------------------------
@@ -446,4 +542,24 @@ String describeNetworkError(Object error) {
         'MiniClosedAI server.';
   }
   return error.toString();
+}
+
+
+/// Pulls the text out of an ASR response.
+///
+/// The endpoint's OpenAPI entry declares no response schema, so the key is not
+/// contractual. `transcript` is what the voice SSE stream calls it and is
+/// tried first; `text` is the obvious alternative. Anything else returns null
+/// rather than a plausible-looking wrong string.
+String? extractTranscript(dynamic json) {
+  if (json is String) {
+    final t = json.trim();
+    return t.isEmpty ? null : t;
+  }
+  if (json is! Map) return null;
+  for (final key in const ['transcript', 'text']) {
+    final value = json[key];
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+  }
+  return null;
 }

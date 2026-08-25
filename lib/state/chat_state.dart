@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -32,6 +33,10 @@ class ChatState extends ChangeNotifier {
   /// The turn being typed/sent, shown optimistically before the server has it.
   String? pendingUserText;
 
+  /// Thumbnails for the images going up with [pendingUserText], so the pending
+  /// bubble shows the photo rather than a bare caption while it uploads.
+  List<Uint8List> pendingImages = const [];
+
   /// Live overlay for the reply currently streaming.
   String streamingText = '';
   String thinkingText = '';
@@ -48,6 +53,9 @@ class ChatState extends ChangeNotifier {
   /// Text handed back to the composer after a refused send, so the user's
   /// typing is never lost to a conflict they did not cause.
   String? restoredText;
+
+  /// Attachments handed back with [restoredText].
+  List<OutgoingAttachment> restoredAttachments = const [];
 
   SseSession? _session;
   StreamSubscription<Map<String, dynamic>>? _subscription;
@@ -100,17 +108,27 @@ class ChatState extends ChangeNotifier {
 
   /// Sends a turn and streams the reply.
   ///
-  /// The request body carries exactly three keys. `ConversationChatRequest` is
+  /// The request body carries at most four keys. `ConversationChatRequest` is
   /// declared `extra="forbid"` (app.py:617-653), so one stray field is a 422 —
   /// and model, system prompt and sampling parameters must NOT be sent at all,
   /// because the bot owns them.
-  Future<void> send(String text) async {
+  ///
+  /// [attachments] ride inline as data URLs; there is no upload endpoint. The
+  /// key is omitted entirely when there are none, so an ordinary turn puts
+  /// exactly the same bytes on the wire as it always did.
+  Future<void> send(
+    String text, {
+    List<OutgoingAttachment> attachments = const [],
+  }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || busy) return;
+    // An image on its own is a legitimate turn — "what is this?" is implied,
+    // and the bot's system prompt usually says it.
+    if ((trimmed.isEmpty && attachments.isEmpty) || busy) return;
 
     conflictNotice = null;
     error = null;
     pendingUserText = trimmed;
+    pendingImages = [for (final a in attachments) a.bytes];
     streamingText = '';
     thinkingText = '';
     thinkingTruncated = false;
@@ -127,12 +145,14 @@ class ChatState extends ChangeNotifier {
           // Without this the server treats each turn as a one-shot function
           // call and the bot forgets everything said before it.
           'include_history': true,
+          if (attachments.isNotEmpty)
+            'attachments': [for (final a in attachments) a.toJson()],
         },
       );
       _consume(session);
     } on ApiException catch (e) {
       if (e.isGenerationInFlight) {
-        await _handleConflict(trimmed);
+        await _handleConflict(trimmed, attachments);
       } else {
         _failTurn(describeNetworkError(e));
       }
@@ -151,9 +171,16 @@ class ChatState extends ChangeNotifier {
   /// `reattach: true` is deliberately NOT used to retry a fresh message. The
   /// server's own comment (app.py:4093-4097) says that path either drops the
   /// new message or interleaves two generations onto one buffer.
-  Future<void> _handleConflict(String unsentText) async {
+  Future<void> _handleConflict(
+    String unsentText,
+    List<OutgoingAttachment> unsentAttachments,
+  ) async {
     pendingUserText = null;
+    pendingImages = const [];
     restoredText = unsentText;
+    // Handed back alongside the text, or the user would have to photograph the
+    // document again to retry a turn that was never sent.
+    restoredAttachments = unsentAttachments;
     conflictNotice =
         'A reply was already in progress, so your message was not sent. '
         'It has been put back in the box.';
@@ -163,6 +190,7 @@ class ChatState extends ChangeNotifier {
 
   void consumeRestoredText() {
     restoredText = null;
+    restoredAttachments = const [];
   }
 
   void dismissConflictNotice() {
@@ -260,6 +288,7 @@ class ChatState extends ChangeNotifier {
     if (_disposed) return;
     generating = false;
     pendingUserText = null;
+    pendingImages = const [];
     streamingText = '';
     thinkingText = '';
     thinkingTruncated = false;
@@ -274,6 +303,7 @@ class ChatState extends ChangeNotifier {
     if (_disposed) return;
     generating = false;
     pendingUserText = null;
+    pendingImages = const [];
     error = message;
     streamingText = '';
     thinkingText = '';

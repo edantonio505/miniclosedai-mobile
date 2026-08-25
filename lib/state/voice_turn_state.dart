@@ -7,6 +7,7 @@ import '../audio/pcm_player.dart';
 import '../audio/voice_recorder.dart';
 import '../data/api_client.dart';
 import '../data/endpoints.dart';
+import '../models/models.dart' show OutgoingAttachment;
 import '../models/stream_frame.dart' show FrameKind, StreamFrame, statusLabel;
 import 'chat_state.dart';
 
@@ -170,8 +171,15 @@ class VoiceTurnState extends ChangeNotifier {
   }
 
   /// Ends the recording and sends it.
-  Future<void> stopAndSend() async {
-    if (phase != VoicePhase.recording) return;
+  ///
+  /// With [attachments], the turn takes a different route entirely — see
+  /// [_sendWithAttachments]. Returns true when those attachments were actually
+  /// consumed, so the composer only clears its preview strip on a turn that
+  /// really went out.
+  Future<bool> stopAndSend({
+    List<OutgoingAttachment> attachments = const [],
+  }) async {
+    if (phase != VoicePhase.recording) return false;
     _timer?.cancel();
     _timer = null;
 
@@ -190,11 +198,23 @@ class VoiceTurnState extends ChangeNotifier {
       }
       phase = VoicePhase.idle;
       _notify();
-      return;
+      return false;
     }
 
     phase = VoicePhase.uploading;
     _notify();
+
+    // A picture changes where the turn goes. The voice endpoints cannot carry
+    // one — VoiceSayRequest is extra="forbid" over {text, voice, language},
+    // and /voice/turn's form takes only audio and language — so the image
+    // would have to be dropped to keep using them.
+    if (attachments.isNotEmpty) {
+      return _sendWithAttachments(
+        attachments: attachments,
+        spoken: spoken,
+        audio: audio,
+      );
+    }
 
     // Prefer the text path. This is the same preference the web UI applies
     // (static/app.js:3908-3911) and it matters for more than latency: it means
@@ -216,13 +236,13 @@ class VoiceTurnState extends ChangeNotifier {
         phase = VoicePhase.thinking;
         _notify();
         _consume(session);
-        return;
+        return false;
       }
 
       if (audio == null || audio.isEmpty) {
         phase = VoicePhase.idle;
         _notify();
-        return;
+        return false;
       }
 
       final session = await _api.openMultipartSse(
@@ -238,6 +258,66 @@ class VoiceTurnState extends ChangeNotifier {
       _consume(session);
     } catch (e) {
       _fail(describeNetworkError(e));
+    }
+    return false;
+  }
+
+  /// A spoken turn that also carries a picture.
+  ///
+  /// Speech is turned into text **first**, and then the text and the image go
+  /// to the bot's model as a single `/chat/stream` request. The picture never
+  /// touches the voice backend: that service does ASR and TTS, it does not run
+  /// the model, and its request bodies have nowhere to put an attachment.
+  ///
+  /// Transcription reuses whichever path recorded the audio — the on-device
+  /// recognizer when it was available, `/voice/transcribe` otherwise — so this
+  /// keeps working when the backend's Whisper is down, exactly like the normal
+  /// push-to-talk path does.
+  ///
+  /// Once there is a transcript, the turn is handed to [ChatState]: it already
+  /// owns persistence, history, the streaming overlay, the 409 conflict path
+  /// and the post-`end` refetch. Duplicating any of that here is how the two
+  /// diverge.
+  ///
+  /// The reply comes back as text rather than speech. Nothing is lost that
+  /// could have been kept — a spoken reply would mean sending the turn to the
+  /// voice backend, which is precisely what cannot carry the image.
+  Future<bool> _sendWithAttachments({
+    required List<OutgoingAttachment> attachments,
+    required String? spoken,
+    required List<int>? audio,
+  }) async {
+    try {
+      var text = spoken?.trim() ?? '';
+
+      if (text.isEmpty && audio != null && audio.isNotEmpty) {
+        phase = VoicePhase.transcribing;
+        _notify();
+        text = (await _api.transcribeAudio(_chat.bot.id, audioBytes: audio))
+                ?.trim() ??
+            '';
+      }
+
+      if (text.isEmpty) {
+        // Silence and a failed recognizer look identical from here, and
+        // sending the picture with no words would ask the bot a question the
+        // user never asked. Keep the image staged so they can just speak again.
+        error = "Didn't catch that — hold the button and speak again.";
+        phase = VoicePhase.idle;
+        _notify();
+        return false;
+      }
+
+      transcript = null;
+      replyText = '';
+      phase = VoicePhase.idle;
+      _notify();
+
+      await _chat.send(text, attachments: attachments);
+      return true;
+    } catch (e) {
+      _fail(describeNetworkError(e));
+      return false;
     }
   }
 

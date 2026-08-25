@@ -51,6 +51,15 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- Android 11+ hides other packages unless declared. Without this the
+             system camera app is invisible to ACTION_IMAGE_CAPTURE and
+             image_picker reports "no camera available" on a device that
+             plainly has one. No CAMERA permission is declared on purpose: the
+             capture is delegated to the camera app, so requesting one would
+             add a runtime prompt for nothing. -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
